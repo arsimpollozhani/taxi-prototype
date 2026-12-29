@@ -43,6 +43,8 @@ export interface RouteProperties {
   taxi_id: string;
   distance_meters: number | null;
   duration_seconds: number | null;
+  pickup_geometry?: LineString;
+  trip_geometry?: LineString;
 }
 
 export type RouteFeature = Feature<LineString, RouteProperties>;

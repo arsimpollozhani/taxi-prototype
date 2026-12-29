@@ -37,6 +37,7 @@ CITY_ROUTES: dict[City, list[tuple[float, float]]] = {
 
 TAXI_COUNTS: dict[City, int] = {City.SKOPJE: 15, City.OHRID: 10}
 ASSIGNED_SPEED_MPS = 15.0
+PICKUP_WAIT_SECONDS = 2.0
 
 
 class Route:
@@ -98,8 +99,11 @@ class TaxiState:
     speed_mps: float
     lat: float
     lon: float
-    assigned_route: Route | None = None
+    assigned_pickup_route: Route | None = None
+    assigned_trip_route: Route | None = None
+    assigned_phase: str | None = None
     assigned_progress: float = 0.0
+    assigned_wait_remaining: float = 0.0
 
 
 class FleetSimulation:
@@ -139,23 +143,54 @@ class FleetSimulation:
     def _find_taxi(self, taxi_id: str) -> TaxiState | None:
         return next((taxi for taxi in self.taxis if taxi.id == taxi_id), None)
 
+    @staticmethod
+    def _optional_route(
+        coordinates: Sequence[Sequence[float]],
+    ) -> Route | None:
+        try:
+            return Route(coordinates)
+        except ValueError:
+            return None
+
     def assign_ride(
-        self, taxi_id: str, coordinates: Sequence[Sequence[float]]
+        self,
+        taxi_id: str,
+        pickup_coordinates: Sequence[Sequence[float]],
+        trip_coordinates: Sequence[Sequence[float]],
     ) -> None:
         taxi = self._find_taxi(taxi_id)
         if taxi is None:
             return
-        assigned_route = Route(coordinates)
-        taxi.assigned_route = assigned_route
+        taxi.lat = float(pickup_coordinates[0][1])
+        taxi.lon = float(pickup_coordinates[0][0])
+        taxi.assigned_pickup_route = self._optional_route(pickup_coordinates)
+        taxi.assigned_trip_route = self._optional_route(trip_coordinates)
         taxi.assigned_progress = 0.0
-        taxi.lat, taxi.lon = assigned_route.point_at(0.0)
+        taxi.assigned_wait_remaining = 0.0
+        if taxi.assigned_pickup_route is None:
+            taxi.assigned_phase = "waiting"
+            taxi.assigned_wait_remaining = PICKUP_WAIT_SECONDS
+        else:
+            taxi.assigned_phase = "pickup"
+
+    def _finish_assigned_ride(self, taxi: TaxiState) -> None:
+        taxi.assigned_pickup_route = None
+        taxi.assigned_trip_route = None
+        taxi.assigned_phase = None
+        taxi.assigned_progress = 0.0
+        taxi.assigned_wait_remaining = 0.0
+        taxi.progress = taxi.route.nearest_progress(taxi.lat, taxi.lon)
+        self.completed_assigned.append(taxi.id)
 
     def clear_assigned_ride(self, taxi_id: str) -> None:
         taxi = self._find_taxi(taxi_id)
         if taxi is None:
             return
-        taxi.assigned_route = None
+        taxi.assigned_pickup_route = None
+        taxi.assigned_trip_route = None
+        taxi.assigned_phase = None
         taxi.assigned_progress = 0.0
+        taxi.assigned_wait_remaining = 0.0
         taxi.progress = taxi.route.nearest_progress(taxi.lat, taxi.lon)
 
     def take_completed(self) -> list[str]:
@@ -163,21 +198,64 @@ class FleetSimulation:
         self.completed_assigned = []
         return completed
 
+    def _advance_assigned(self, taxi: TaxiState, seconds: float) -> None:
+        remaining = seconds
+        while remaining > 0 and taxi.assigned_phase is not None:
+            if taxi.assigned_phase == "pickup":
+                route = taxi.assigned_pickup_route
+                if route is None:
+                    taxi.assigned_phase = "waiting"
+                    taxi.assigned_wait_remaining = PICKUP_WAIT_SECONDS
+                    continue
+                distance_left = route.length - taxi.assigned_progress
+                travel = ASSIGNED_SPEED_MPS * remaining
+                if travel >= distance_left:
+                    remaining -= distance_left / ASSIGNED_SPEED_MPS
+                    end_lon, end_lat = route.coordinates[-1]
+                    taxi.lat, taxi.lon = end_lat, end_lon
+                    taxi.assigned_progress = route.length
+                    taxi.assigned_phase = "waiting"
+                    taxi.assigned_wait_remaining = PICKUP_WAIT_SECONDS
+                else:
+                    taxi.assigned_progress += travel
+                    taxi.lat, taxi.lon = route.point_at(taxi.assigned_progress)
+                    remaining = 0.0
+            elif taxi.assigned_phase == "waiting":
+                if remaining >= taxi.assigned_wait_remaining:
+                    remaining -= taxi.assigned_wait_remaining
+                    taxi.assigned_wait_remaining = 0.0
+                    taxi.assigned_phase = "trip"
+                    taxi.assigned_progress = 0.0
+                    if taxi.assigned_trip_route is None:
+                        self._finish_assigned_ride(taxi)
+                else:
+                    taxi.assigned_wait_remaining -= remaining
+                    remaining = 0.0
+            elif taxi.assigned_phase == "trip":
+                route = taxi.assigned_trip_route
+                if route is None:
+                    self._finish_assigned_ride(taxi)
+                    break
+                distance_left = route.length - taxi.assigned_progress
+                travel = ASSIGNED_SPEED_MPS * remaining
+                if travel >= distance_left:
+                    end_lon, end_lat = route.coordinates[-1]
+                    taxi.lat, taxi.lon = end_lat, end_lon
+                    self._finish_assigned_ride(taxi)
+                    remaining -= distance_left / ASSIGNED_SPEED_MPS
+                    break
+                taxi.assigned_progress += travel
+                taxi.lat, taxi.lon = route.point_at(taxi.assigned_progress)
+                remaining = 0.0
+            else:
+                self._finish_assigned_ride(taxi)
+                break
+
     def advance(self, seconds: float) -> list[tuple[str, str, float, float]]:
         states: list[tuple[str, str, float, float]] = []
         for taxi in self.taxis:
-            if taxi.assigned_route is not None:
-                route = taxi.assigned_route
-                taxi.assigned_progress += ASSIGNED_SPEED_MPS * seconds
-                if taxi.assigned_progress >= route.length:
-                    end_lon, end_lat = route.coordinates[-1]
-                    taxi.lat, taxi.lon = end_lat, end_lon
-                    taxi.assigned_route = None
-                    taxi.assigned_progress = 0.0
-                    taxi.progress = taxi.route.nearest_progress(taxi.lat, taxi.lon)
-                    self.completed_assigned.append(taxi.id)
-                else:
-                    taxi.lat, taxi.lon = route.point_at(taxi.assigned_progress)
+            if taxi.assigned_phase is not None:
+                self._advance_assigned(taxi, seconds)
             else:
                 taxi.progress = (
                     taxi.progress + taxi.speed_mps * seconds

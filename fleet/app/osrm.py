@@ -116,15 +116,12 @@ async def table_durations(
     return [None if value is None else float(value) for value in row]
 
 
-async def route_geojson(
+async def _route_leg(
     client: httpx.AsyncClient,
-    taxi_id: str,
-    taxi_position: tuple[float, float],
-    pickup: tuple[float, float],
-    dropoff: tuple[float, float],
+    points: list[tuple[float, float]],
 ) -> tuple[dict[str, Any], float, float]:
-    """Return a GeoJSON Feature plus pickup ETA and trip duration in seconds."""
-    path = _coordinate_path([taxi_position, pickup, dropoff])
+    """Fetch one road leg and return (LineString geometry, distance, duration)."""
+    path = _coordinate_path(points)
     try:
         response = await client.get(
             f"/route/v1/driving/{path}",
@@ -147,17 +144,50 @@ async def route_geojson(
     geometry = route.get("geometry")
     if not isinstance(geometry, dict) or geometry.get("type") != "LineString":
         raise RoutingError("OSRM /route returned no LineString geometry")
-    legs = route.get("legs")
-    if not isinstance(legs, list) or len(legs) != 2:
-        raise RoutingError("OSRM /route returned an unexpected number of legs")
+    coordinates = geometry.get("coordinates")
+    if not isinstance(coordinates, list) or len(coordinates) < 2:
+        raise RoutingError("OSRM /route returned an empty LineString")
+    return (
+        geometry,
+        float(route.get("distance", 0.0)),
+        float(route.get("duration", 0.0)),
+    )
+
+
+async def route_geojson(
+    client: httpx.AsyncClient,
+    taxi_id: str,
+    taxi_position: tuple[float, float],
+    pickup: tuple[float, float],
+    dropoff: tuple[float, float],
+) -> tuple[dict[str, Any], float, float]:
+    """Return a GeoJSON Feature plus pickup ETA and trip duration in seconds.
+
+    The feature keeps the full LineString in ``geometry`` and exposes separate
+    pickup (taxi -> pickup) and trip (pickup -> dropoff) LineStrings in
+    ``properties`` so the UI can colour each leg independently.
+    """
+    pickup_geometry, pickup_distance, pickup_duration = await _route_leg(
+        client, [taxi_position, pickup]
+    )
+    trip_geometry, trip_distance, trip_duration = await _route_leg(
+        client, [pickup, dropoff]
+    )
+    pickup_coordinates = pickup_geometry["coordinates"]
+    trip_coordinates = trip_geometry["coordinates"]
 
     feature = {
         "type": "Feature",
-        "geometry": geometry,
+        "geometry": {
+            "type": "LineString",
+            "coordinates": [*pickup_coordinates, *trip_coordinates[1:]],
+        },
         "properties": {
             "taxi_id": taxi_id,
-            "distance_meters": route.get("distance"),
-            "duration_seconds": route.get("duration"),
+            "distance_meters": pickup_distance + trip_distance,
+            "duration_seconds": pickup_duration + trip_duration,
+            "pickup_geometry": pickup_geometry,
+            "trip_geometry": trip_geometry,
         },
     }
-    return feature, float(legs[0]["duration"]), float(legs[1]["duration"])
+    return feature, pickup_duration, trip_duration

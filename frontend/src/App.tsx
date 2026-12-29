@@ -44,6 +44,24 @@ interface RideRequest {
   destination: LngLat;
 }
 
+function metersBetween(
+  lat1: number,
+  lon1: number,
+  lat2: number,
+  lon2: number,
+): number {
+  const toRadians = (degrees: number) => (degrees * Math.PI) / 180;
+  const earthRadius = 6_371_000;
+  const deltaLat = toRadians(lat2 - lat1);
+  const deltaLon = toRadians(lon2 - lon1);
+  const a =
+    Math.sin(deltaLat / 2) ** 2 +
+    Math.cos(toRadians(lat1)) *
+      Math.cos(toRadians(lat2)) *
+      Math.sin(deltaLon / 2) ** 2;
+  return 2 * earthRadius * Math.asin(Math.sqrt(a));
+}
+
 function formatDuration(seconds: number | null): string {
   if (seconds === null) {
     return "—";
@@ -75,6 +93,9 @@ export function App() {
   const [submittedRide, setSubmittedRide] = useState<Ride | null>(null);
   const [alertDismissed, setAlertDismissed] = useState(false);
   const [taxiUnavailable, setTaxiUnavailable] = useState(false);
+  const [arrivedRideIds, setArrivedRideIds] = useState<Set<string>>(
+    () => new Set(),
+  );
 
   const ridesQuery = useQuery({
     queryKey: ["rides", passengerId],
@@ -123,11 +144,58 @@ export function App() {
   }, [ridesQuery.data, submittedRide]);
 
   const activeRide = rides.find((ride) => ride.status === "assigned") ?? null;
+  const activeRideTaxi =
+    activeRide?.city === city && activeRide.taxi_id
+      ? taxisQuery.data?.find((taxi) => taxi.id === activeRide.taxi_id)
+      : undefined;
+  const activeRideArrived = activeRide
+    ? arrivedRideIds.has(activeRide.id) ||
+      (activeRideTaxi?.status === "free" &&
+        Date.now() - Date.parse(activeRide.updated_at) > 5_000)
+    : false;
   const visibleRoute =
     activeRide?.city === city &&
+    !activeRideArrived &&
     activeRide.route?.geometry.type === "LineString"
       ? activeRide.route
       : null;
+  const displayPickup: LngLat | null =
+    pickup ??
+    (activeRide?.city === city && !activeRideArrived
+      ? [activeRide.pickup_lon, activeRide.pickup_lat]
+      : null);
+  const displayDestination: LngLat | null =
+    destination ??
+    (activeRide?.city === city && !activeRideArrived
+      ? [activeRide.dropoff_lon, activeRide.dropoff_lat]
+      : null);
+
+  useEffect(() => {
+    if (
+      !activeRide ||
+      activeRide.city !== city ||
+      !activeRideTaxi ||
+      arrivedRideIds.has(activeRide.id)
+    ) {
+      return;
+    }
+    const distance = metersBetween(
+      activeRideTaxi.lat,
+      activeRideTaxi.lon,
+      activeRide.dropoff_lat,
+      activeRide.dropoff_lon,
+    );
+    if (distance <= 35) {
+      setArrivedRideIds((previous) => {
+        if (previous.has(activeRide.id)) {
+          return previous;
+        }
+        const next = new Set(previous);
+        next.add(activeRide.id);
+        return next;
+      });
+    }
+  }, [activeRide, activeRideTaxi, arrivedRideIds, city]);
 
   const fleetReturned503 =
     rideMutation.error instanceof ApiError && rideMutation.error.status === 503;
@@ -255,8 +323,8 @@ export function App() {
             <Paper withBorder radius="md" style={{ overflow: "hidden" }}>
               <MapView
                 city={city}
-                pickup={pickup}
-                destination={destination}
+                pickup={displayPickup}
+                destination={displayDestination}
                 route={visibleRoute}
                 taxis={taxisQuery.data ?? NO_TAXIS}
                 onMapClick={handleMapClick}

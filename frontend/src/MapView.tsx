@@ -8,7 +8,13 @@ import {
 import "maplibre-gl/dist/maplibre-gl.css";
 import maplibreWorkerUrl from "maplibre-gl/dist/maplibre-gl-worker.mjs?url";
 import { useEffect, useRef } from "react";
-import type { Feature, FeatureCollection, GeoJSON, Point } from "geojson";
+import type {
+  Feature,
+  FeatureCollection,
+  GeoJSON,
+  LineString,
+  Point,
+} from "geojson";
 import {
   CITY_BOUNDS,
   type City,
@@ -77,6 +83,39 @@ function animatedTaxiData(
   return { type: "FeatureCollection", features };
 }
 
+type RouteSegmentProperty = { segment: "pickup" | "trip" };
+
+function routeData(
+  route: RouteFeature | null,
+): FeatureCollection<LineString, RouteSegmentProperty> {
+  if (!route) {
+    return { type: "FeatureCollection", features: [] };
+  }
+  const features: Feature<LineString, RouteSegmentProperty>[] = [];
+  if (route.properties.pickup_geometry) {
+    features.push({
+      type: "Feature",
+      geometry: route.properties.pickup_geometry,
+      properties: { segment: "pickup" },
+    });
+  }
+  if (route.properties.trip_geometry) {
+    features.push({
+      type: "Feature",
+      geometry: route.properties.trip_geometry,
+      properties: { segment: "trip" },
+    });
+  }
+  if (features.length === 0) {
+    features.push({
+      type: "Feature",
+      geometry: route.geometry,
+      properties: { segment: "trip" },
+    });
+  }
+  return { type: "FeatureCollection", features };
+}
+
 function createTripMarkerElement(
   kind: "pickup" | "destination",
   label: string,
@@ -139,9 +178,7 @@ export function MapView({
 
       map.addSource("route", {
         type: "geojson",
-        data:
-          data.route ??
-          ({ type: "FeatureCollection", features: [] } satisfies FeatureCollection),
+        data: routeData(data.route),
       });
       map.addLayer({
         id: "route-casing",
@@ -151,11 +188,20 @@ export function MapView({
         paint: { "line-color": "#ffffff", "line-width": 8 },
       });
       map.addLayer({
-        id: "route-line",
+        id: "route-pickup-line",
         type: "line",
         source: "route",
+        filter: ["==", ["get", "segment"], "pickup"],
         layout: { "line-join": "round", "line-cap": "round" },
-        paint: { "line-color": "#1971c2", "line-width": 5 },
+        paint: { "line-color": "#f08c00", "line-width": 5 },
+      });
+      map.addLayer({
+        id: "route-trip-line",
+        type: "line",
+        source: "route",
+        filter: ["==", ["get", "segment"], "trip"],
+        layout: { "line-join": "round", "line-cap": "round" },
+        paint: { "line-color": "#7048e8", "line-width": 5 },
       });
 
       map.addSource("taxis", {
@@ -332,12 +378,7 @@ export function MapView({
     if (!map) {
       return;
     }
-    setSourceData(
-      map,
-      "route",
-      route ??
-        ({ type: "FeatureCollection", features: [] } satisfies FeatureCollection),
-    );
+    setSourceData(map, "route", routeData(route));
   }, [route]);
 
   useEffect(() => {

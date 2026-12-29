@@ -151,11 +151,49 @@ async def dispatch_ride(payload: DispatchRequest) -> DispatchResponse:
     try:
         response = await dispatch(payload, app.state.osrm)
         if response.status == "ASSIGNED" and response.taxi_id and response.route:
-            geometry = response.route.get("geometry")
-            if isinstance(geometry, dict):
-                coordinates = geometry.get("coordinates")
-                if isinstance(coordinates, list):
-                    app.state.sim.assign_ride(response.taxi_id, coordinates)
+            properties = response.route.get("properties")
+            pickup_geometry = (
+                properties.get("pickup_geometry")
+                if isinstance(properties, dict)
+                else None
+            )
+            trip_geometry = (
+                properties.get("trip_geometry")
+                if isinstance(properties, dict)
+                else None
+            )
+            pickup_coordinates = (
+                pickup_geometry.get("coordinates")
+                if isinstance(pickup_geometry, dict)
+                else None
+            )
+            trip_coordinates = (
+                trip_geometry.get("coordinates")
+                if isinstance(trip_geometry, dict)
+                else None
+            )
+            if not (
+                isinstance(pickup_coordinates, list)
+                and len(pickup_coordinates) >= 2
+                and isinstance(trip_coordinates, list)
+                and len(trip_coordinates) >= 2
+            ):
+                geometry = response.route.get("geometry")
+                coordinates = (
+                    geometry.get("coordinates")
+                    if isinstance(geometry, dict)
+                    else None
+                )
+                if isinstance(coordinates, list) and len(coordinates) >= 2:
+                    pickup_coordinates = coordinates
+                    trip_coordinates = [coordinates[-1], coordinates[-1]]
+            if (
+                isinstance(pickup_coordinates, list)
+                and isinstance(trip_coordinates, list)
+            ):
+                app.state.sim.assign_ride(
+                    response.taxi_id, pickup_coordinates, trip_coordinates
+                )
         return response
     except RoutingError as exc:
         raise HTTPException(

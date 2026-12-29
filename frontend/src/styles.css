@@ -70,11 +70,11 @@ body {
 }
 
 .trip-marker--pickup .trip-marker__pin {
-  background: #2f9e44;
+  background: #0ca678;
 }
 
 .trip-marker--pickup .trip-marker__pin::after {
-  border-top-color: #2f9e44;
+  border-top-color: #0ca678;
 }
 
 .trip-marker--destination .trip-marker__pin {
