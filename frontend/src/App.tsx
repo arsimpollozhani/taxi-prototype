@@ -13,7 +13,7 @@ import {
   Title,
 } from "@mantine/core";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import {
   ApiError,
   CITIES,
@@ -96,6 +96,11 @@ export function App() {
   const [arrivedRideIds, setArrivedRideIds] = useState<Set<string>>(
     () => new Set(),
   );
+  const lastActiveTaxiPosition = useRef<{
+    taxiId: string;
+    lat: number;
+    lon: number;
+  } | null>(null);
 
   const ridesQuery = useQuery({
     queryKey: ["rides", passengerId],
@@ -171,26 +176,52 @@ export function App() {
       : null);
 
   useEffect(() => {
-    if (
-      !activeRide ||
-      activeRide.city !== city ||
-      !activeRideTaxi ||
-      arrivedRideIds.has(activeRide.id)
-    ) {
+    if (!activeRide || activeRide.city !== city) {
+      lastActiveTaxiPosition.current = null;
       return;
     }
-    const distance = metersBetween(
+    if (!activeRideTaxi || arrivedRideIds.has(activeRide.id)) {
+      return;
+    }
+
+    const routeEnd =
+      activeRide.route?.properties.trip_geometry?.coordinates.at(-1) ??
+      activeRide.route?.geometry.coordinates.at(-1);
+    const destinationLat = routeEnd?.[1] ?? activeRide.dropoff_lat;
+    const destinationLon = routeEnd?.[0] ?? activeRide.dropoff_lon;
+    const distanceToEnd = metersBetween(
       activeRideTaxi.lat,
       activeRideTaxi.lon,
-      activeRide.dropoff_lat,
-      activeRide.dropoff_lon,
+      destinationLat,
+      destinationLon,
     );
-    if (distance <= 35) {
-      setArrivedRideIds((previous) => {
-        if (previous.has(activeRide.id)) {
-          return previous;
+
+    const previous = lastActiveTaxiPosition.current;
+    const stationary =
+      previous !== null &&
+      previous.taxiId === activeRideTaxi.id &&
+      metersBetween(
+        previous.lat,
+        previous.lon,
+        activeRideTaxi.lat,
+        activeRideTaxi.lon,
+      ) <= 1;
+    lastActiveTaxiPosition.current = {
+      taxiId: activeRideTaxi.id,
+      lat: activeRideTaxi.lat,
+      lon: activeRideTaxi.lon,
+    };
+
+    const stoppedAtDestination = distanceToEnd <= 5 && stationary;
+    const releasedAtDestination =
+      activeRideTaxi.status === "free" && distanceToEnd <= 35;
+
+    if (stoppedAtDestination || releasedAtDestination) {
+      setArrivedRideIds((previousArrived) => {
+        if (previousArrived.has(activeRide.id)) {
+          return previousArrived;
         }
-        const next = new Set(previous);
+        const next = new Set(previousArrived);
         next.add(activeRide.id);
         return next;
       });
