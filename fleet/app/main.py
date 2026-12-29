@@ -153,6 +153,22 @@ async def list_taxis(city: Annotated[City, Query()]) -> list[TaxiOut]:
     ]
 
 
+@app.get("/osrm/health")
+async def osrm_health() -> dict[str, str]:
+    try:
+        response = await app.state.osrm.get("/nearest/v1/driving/21.43,42.0")
+        response.raise_for_status()
+        payload = response.json()
+        if payload.get("code") != "Ok":
+            raise RuntimeError("OSRM returned a non-OK response")
+    except Exception as exc:
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail="routing service unavailable",
+        ) from exc
+    return {"status": "ok"}
+
+
 @app.post("/route-preview")
 async def route_preview(payload: RoutePreviewRequest) -> dict[str, Any]:
     try:

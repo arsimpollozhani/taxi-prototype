@@ -336,6 +336,9 @@ export function App() {
           >
             Request Ride
           </Button>
+          <Button component="a" href="/status" variant="subtle">
+            Status
+          </Button>
         </Group>
 
         <Text size="sm" c="dimmed">

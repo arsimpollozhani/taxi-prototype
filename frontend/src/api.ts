@@ -115,10 +115,26 @@ async function request<T>(url: string, init?: RequestInit): Promise<T> {
   return (await response.json()) as T;
 }
 
+export interface HealthStatus {
+  status: string;
+}
+
 export function getRides(passengerId: string): Promise<Ride[]> {
   return request<Ride[]>(
     `/api/trip/passengers/${encodeURIComponent(passengerId)}/rides`,
   );
+}
+
+export function getTripHealth(): Promise<HealthStatus> {
+  return request<HealthStatus>("/api/trip/health");
+}
+
+export function getFleetHealth(): Promise<HealthStatus> {
+  return request<HealthStatus>("/api/fleet/health");
+}
+
+export function getOsrmHealth(): Promise<HealthStatus> {
+  return request<HealthStatus>("/api/fleet/osrm/health");
 }
 
 export function getTaxis(city: City): Promise<Taxi[]> {
