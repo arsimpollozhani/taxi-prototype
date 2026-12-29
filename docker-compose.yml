@@ -66,6 +66,16 @@ services:
       retries: 10
       start_period: 5s
 
+  frontend:
+    build: ./frontend
+    ports:
+      - "3000:80"
+    depends_on:
+      trip:
+        condition: service_healthy
+      fleet:
+        condition: service_healthy
+
   trip:
     build: ./trip
     environment:

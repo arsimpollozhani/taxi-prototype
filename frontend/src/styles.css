@@ -1,0 +1,21 @@
+html,
+body,
+#root {
+  min-height: 100%;
+}
+
+body {
+  margin: 0;
+}
+
+.map {
+  height: 72vh;
+  min-height: 480px;
+}
+
+@media (max-width: 62em) {
+  .map {
+    height: 60vh;
+    min-height: 380px;
+  }
+}
