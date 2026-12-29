@@ -38,6 +38,7 @@ CITY_ROUTES: dict[City, list[tuple[float, float]]] = {
 TAXI_COUNTS: dict[City, int] = {City.SKOPJE: 15, City.OHRID: 10}
 ASSIGNED_SPEED_MPS = 15.0
 PICKUP_WAIT_SECONDS = 2.0
+DROPOFF_WAIT_SECONDS = 2.0
 
 
 class Route:
@@ -224,28 +225,41 @@ class FleetSimulation:
                 if remaining >= taxi.assigned_wait_remaining:
                     remaining -= taxi.assigned_wait_remaining
                     taxi.assigned_wait_remaining = 0.0
-                    taxi.assigned_phase = "trip"
                     taxi.assigned_progress = 0.0
                     if taxi.assigned_trip_route is None:
-                        self._finish_assigned_ride(taxi)
+                        taxi.assigned_phase = "dropoff_wait"
+                        taxi.assigned_wait_remaining = DROPOFF_WAIT_SECONDS
+                    else:
+                        taxi.assigned_phase = "trip"
                 else:
                     taxi.assigned_wait_remaining -= remaining
                     remaining = 0.0
             elif taxi.assigned_phase == "trip":
                 route = taxi.assigned_trip_route
                 if route is None:
-                    self._finish_assigned_ride(taxi)
-                    break
+                    taxi.assigned_phase = "dropoff_wait"
+                    taxi.assigned_wait_remaining = DROPOFF_WAIT_SECONDS
+                    continue
                 distance_left = route.length - taxi.assigned_progress
                 travel = ASSIGNED_SPEED_MPS * remaining
                 if travel >= distance_left:
                     end_lon, end_lat = route.coordinates[-1]
                     taxi.lat, taxi.lon = end_lat, end_lon
-                    self._finish_assigned_ride(taxi)
+                    taxi.assigned_progress = route.length
+                    taxi.assigned_phase = "dropoff_wait"
+                    taxi.assigned_wait_remaining = DROPOFF_WAIT_SECONDS
                     remaining -= distance_left / ASSIGNED_SPEED_MPS
+                else:
+                    taxi.assigned_progress += travel
+                    taxi.lat, taxi.lon = route.point_at(taxi.assigned_progress)
+                    remaining = 0.0
+            elif taxi.assigned_phase == "dropoff_wait":
+                if remaining >= taxi.assigned_wait_remaining:
+                    remaining -= taxi.assigned_wait_remaining
+                    taxi.assigned_wait_remaining = 0.0
+                    self._finish_assigned_ride(taxi)
                     break
-                taxi.assigned_progress += travel
-                taxi.lat, taxi.lon = route.point_at(taxi.assigned_progress)
+                taxi.assigned_wait_remaining -= remaining
                 remaining = 0.0
             else:
                 self._finish_assigned_ride(taxi)
