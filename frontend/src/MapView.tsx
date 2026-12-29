@@ -2,6 +2,7 @@ import {
   Map as MapLibreMap,
   Marker,
   setWorkerUrl,
+  type ExpressionSpecification,
   type GeoJSONSource,
   type MapMouseEvent,
 } from "maplibre-gl";
@@ -244,7 +245,10 @@ function transparentColor(hexColor: string): string {
   return `rgba(${r}, ${g}, ${b}, 0)`;
 }
 
-function lineGradientExpression(color: string, progress: number): unknown[] {
+function lineGradientExpression(
+  color: string,
+  progress: number,
+): ExpressionSpecification {
   const transparent = transparentColor(color);
   const fadeEnd = progress - 0.001;
   if (fadeEnd > 0) {
@@ -260,7 +264,7 @@ function lineGradientExpression(color: string, progress: number): unknown[] {
       color,
       1,
       color,
-    ];
+    ] as ExpressionSpecification;
   }
   return [
     "interpolate",
@@ -272,7 +276,7 @@ function lineGradientExpression(color: string, progress: number): unknown[] {
     color,
     1,
     color,
-  ];
+  ] as ExpressionSpecification;
 }
 
 interface RouteProgressState {
@@ -290,7 +294,7 @@ function resetRouteProgressState(state: RouteProgressState): void {
 function resetRouteGradients(map: MapLibreMap): void {
   for (const layer of ROUTE_LAYERS) {
     if (map.getLayer(layer.id)) {
-      map.setPaintProperty(layer.id, "line-gradient", null);
+      map.setPaintProperty(layer.id, "line-gradient", undefined);
     }
   }
 }
