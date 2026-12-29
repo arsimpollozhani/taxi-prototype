@@ -85,6 +85,25 @@ function animatedTaxiData(
 
 type RouteSegmentProperty = { segment: "pickup" | "trip" };
 
+interface RouteLayerStyle {
+  id: string;
+  segment: "pickup" | "trip";
+  color: string;
+  width: number;
+}
+
+const ROUTE_LAYERS: readonly RouteLayerStyle[] = [
+  {
+    id: "route-pickup-casing",
+    segment: "pickup",
+    color: "#ffffff",
+    width: 8,
+  },
+  { id: "route-trip-casing", segment: "trip", color: "#ffffff", width: 8 },
+  { id: "route-pickup-line", segment: "pickup", color: "#f08c00", width: 5 },
+  { id: "route-trip-line", segment: "trip", color: "#7048e8", width: 5 },
+];
+
 function routeData(
   route: RouteFeature | null,
 ): FeatureCollection<LineString, RouteSegmentProperty> {
@@ -114,6 +133,258 @@ function routeData(
     });
   }
   return { type: "FeatureCollection", features };
+}
+
+function routeSignature(route: RouteFeature | null): string {
+  if (!route) {
+    return "none";
+  }
+  const coordinates = route.geometry.coordinates;
+  let hash = 2166136261;
+  for (const coordinate of coordinates) {
+    for (const value of coordinate) {
+      hash ^= Math.round(value * 1e7);
+      hash = Math.imul(hash, 16777619);
+    }
+  }
+  const pickupLength = route.properties.pickup_geometry?.coordinates.length ?? 0;
+  return `${route.properties.taxi_id}:${coordinates.length}:${pickupLength}:${hash >>> 0}`;
+}
+
+const EARTH_RADIUS_METERS = 6_371_000;
+
+function coordinateDistanceMeters(
+  from: readonly number[],
+  to: readonly number[],
+): number {
+  const toRadians = (degrees: number) => (degrees * Math.PI) / 180;
+  const deltaLat = toRadians(to[1] - from[1]);
+  const deltaLon = toRadians(to[0] - from[0]);
+  const a =
+    Math.sin(deltaLat / 2) ** 2 +
+    Math.cos(toRadians(from[1])) *
+      Math.cos(toRadians(to[1])) *
+      Math.sin(deltaLon / 2) ** 2;
+  return (
+    2 *
+    EARTH_RADIUS_METERS *
+    Math.asin(Math.sqrt(Math.min(1, Math.max(0, a))))
+  );
+}
+
+function lineLengthMeters(coordinates: readonly (readonly number[])[]): number {
+  let length = 0;
+  for (let index = 1; index < coordinates.length; index += 1) {
+    length += coordinateDistanceMeters(coordinates[index - 1], coordinates[index]);
+  }
+  return length;
+}
+
+function projectOntoLine(
+  lon: number,
+  lat: number,
+  coordinates: readonly (readonly number[])[],
+): { distanceTraveled: number; totalDistance: number } {
+  if (coordinates.length < 2) {
+    return { distanceTraveled: 0, totalDistance: 0 };
+  }
+
+  let totalDistance = 0;
+  let bestDistanceSq = Number.POSITIVE_INFINITY;
+  let bestDistanceAlong = 0;
+  const cosLat = Math.cos((lat * Math.PI) / 180);
+  const metersPerDegreeLat = 111_320;
+  const metersPerDegreeLon = metersPerDegreeLat * cosLat;
+
+  for (let index = 1; index < coordinates.length; index += 1) {
+    const from = coordinates[index - 1];
+    const to = coordinates[index];
+    const segmentLength = coordinateDistanceMeters(from, to);
+    const fromX = (from[0] - lon) * metersPerDegreeLon;
+    const fromY = (from[1] - lat) * metersPerDegreeLat;
+    const toX = (to[0] - lon) * metersPerDegreeLon;
+    const toY = (to[1] - lat) * metersPerDegreeLat;
+    const deltaX = toX - fromX;
+    const deltaY = toY - fromY;
+    const segmentLengthSq = deltaX * deltaX + deltaY * deltaY;
+    const ratio =
+      segmentLengthSq > 0
+        ? Math.min(
+            1,
+            Math.max(
+              0,
+              -(fromX * deltaX + fromY * deltaY) / segmentLengthSq,
+            ),
+          )
+        : 0;
+    const closestX = fromX + deltaX * ratio;
+    const closestY = fromY + deltaY * ratio;
+    const distanceSq = closestX * closestX + closestY * closestY;
+
+    if (distanceSq < bestDistanceSq) {
+      bestDistanceSq = distanceSq;
+      bestDistanceAlong =
+        totalDistance + segmentLength * ratio;
+    }
+    totalDistance += segmentLength;
+  }
+
+  return { distanceTraveled: bestDistanceAlong, totalDistance };
+}
+
+function clampRouteProgress(progress: number): number {
+  return Math.min(0.999, Math.max(0.001, progress));
+}
+
+function transparentColor(hexColor: string): string {
+  const normalized = hexColor.replace("#", "");
+  const r = Number.parseInt(normalized.slice(0, 2), 16);
+  const g = Number.parseInt(normalized.slice(2, 4), 16);
+  const b = Number.parseInt(normalized.slice(4, 6), 16);
+  return `rgba(${r}, ${g}, ${b}, 0)`;
+}
+
+function lineGradientExpression(color: string, progress: number): unknown[] {
+  const transparent = transparentColor(color);
+  const fadeEnd = progress - 0.001;
+  if (fadeEnd > 0) {
+    return [
+      "interpolate",
+      ["linear"],
+      ["line-progress"],
+      0,
+      transparent,
+      fadeEnd,
+      transparent,
+      progress,
+      color,
+      1,
+      color,
+    ];
+  }
+  return [
+    "interpolate",
+    ["linear"],
+    ["line-progress"],
+    0,
+    transparent,
+    progress,
+    color,
+    1,
+    color,
+  ];
+}
+
+interface RouteProgressState {
+  maxDistanceTraveled: number;
+  appliedPickup: number | null;
+  appliedTrip: number | null;
+}
+
+function resetRouteProgressState(state: RouteProgressState): void {
+  state.maxDistanceTraveled = 0;
+  state.appliedPickup = null;
+  state.appliedTrip = null;
+}
+
+function resetRouteGradients(map: MapLibreMap): void {
+  for (const layer of ROUTE_LAYERS) {
+    if (map.getLayer(layer.id)) {
+      map.setPaintProperty(layer.id, "line-gradient", null);
+    }
+  }
+}
+
+function setSegmentGradient(
+  map: MapLibreMap,
+  segment: "pickup" | "trip",
+  progress: number,
+  state: RouteProgressState,
+): void {
+  const previous =
+    segment === "pickup" ? state.appliedPickup : state.appliedTrip;
+  if (previous !== null && Math.abs(previous - progress) < 1e-4) {
+    return;
+  }
+  if (segment === "pickup") {
+    state.appliedPickup = progress;
+  } else {
+    state.appliedTrip = progress;
+  }
+  for (const layer of ROUTE_LAYERS) {
+    if (layer.segment !== segment) {
+      continue;
+    }
+    if (!map.getLayer(layer.id)) {
+      continue;
+    }
+    map.setPaintProperty(
+      layer.id,
+      "line-gradient",
+      lineGradientExpression(layer.color, progress),
+    );
+  }
+}
+
+function updateRouteGradient(
+  map: MapLibreMap,
+  route: RouteFeature,
+  lon: number,
+  lat: number,
+  state: RouteProgressState,
+): void {
+  const combined = projectOntoLine(
+    lon,
+    lat,
+    route.geometry.coordinates,
+  );
+  if (combined.totalDistance <= 0) {
+    return;
+  }
+
+  const distanceTraveled = Math.max(
+    state.maxDistanceTraveled,
+    combined.distanceTraveled,
+  );
+  state.maxDistanceTraveled = distanceTraveled;
+
+  const pickupGeometry = route.properties.pickup_geometry;
+  const tripGeometry = route.properties.trip_geometry;
+
+  if (pickupGeometry && tripGeometry) {
+    const pickupDistance = lineLengthMeters(pickupGeometry.coordinates);
+    const tripDistance = Math.max(
+      combined.totalDistance - pickupDistance,
+      0,
+    );
+    const pickupProgress =
+      pickupDistance > 0
+        ? distanceTraveled <= pickupDistance
+          ? distanceTraveled / pickupDistance
+          : 1
+        : 0;
+    const tripProgress =
+      tripDistance > 0 && distanceTraveled > pickupDistance
+        ? (distanceTraveled - pickupDistance) / tripDistance
+        : 0;
+    setSegmentGradient(
+      map,
+      "pickup",
+      clampRouteProgress(pickupProgress),
+      state,
+    );
+    setSegmentGradient(map, "trip", clampRouteProgress(tripProgress), state);
+    return;
+  }
+
+  const progress = clampRouteProgress(
+    distanceTraveled / combined.totalDistance,
+  );
+  if (pickupGeometry) {
+    setSegmentGradient(map, "pickup", progress, state);
+  } else {
+    setSegmentGradient(map, "trip", progress, state);
+  }
 }
 
 function createTripMarkerElement(
@@ -155,6 +426,12 @@ export function MapView({
   latestData.current = { pickup, destination, route, taxis };
   const previousCity = useRef(city);
   const taxiAnimations = useRef(new Map<string, TaxiAnimation>());
+  const routeKeyRef = useRef(routeSignature(route));
+  const routeProgress = useRef<RouteProgressState>({
+    maxDistanceTraveled: 0,
+    appliedPickup: null,
+    appliedTrip: null,
+  });
 
   useEffect(() => {
     const container = containerRef.current;
@@ -179,30 +456,19 @@ export function MapView({
       map.addSource("route", {
         type: "geojson",
         data: routeData(data.route),
+        lineMetrics: true,
       });
-      map.addLayer({
-        id: "route-casing",
-        type: "line",
-        source: "route",
-        layout: { "line-join": "round", "line-cap": "round" },
-        paint: { "line-color": "#ffffff", "line-width": 8 },
-      });
-      map.addLayer({
-        id: "route-pickup-line",
-        type: "line",
-        source: "route",
-        filter: ["==", ["get", "segment"], "pickup"],
-        layout: { "line-join": "round", "line-cap": "round" },
-        paint: { "line-color": "#f08c00", "line-width": 5 },
-      });
-      map.addLayer({
-        id: "route-trip-line",
-        type: "line",
-        source: "route",
-        filter: ["==", ["get", "segment"], "trip"],
-        layout: { "line-join": "round", "line-cap": "round" },
-        paint: { "line-color": "#7048e8", "line-width": 5 },
-      });
+      resetRouteProgressState(routeProgress.current);
+      for (const layer of ROUTE_LAYERS) {
+        map.addLayer({
+          id: layer.id,
+          type: "line",
+          source: "route",
+          filter: ["==", ["get", "segment"], layer.segment],
+          layout: { "line-join": "round", "line-cap": "round" },
+          paint: { "line-color": layer.color, "line-width": layer.width },
+        });
+      }
 
       map.addSource("taxis", {
         type: "geojson",
@@ -287,6 +553,21 @@ export function MapView({
             map,
             "taxis",
             animatedTaxiData(taxiAnimations.current),
+          );
+        }
+      }
+      if (map) {
+        const activeRoute = latestData.current.route;
+        const activeTaxi = activeRoute
+          ? taxiAnimations.current.get(activeRoute.properties.taxi_id)
+          : undefined;
+        if (activeRoute && activeTaxi) {
+          updateRouteGradient(
+            map,
+            activeRoute,
+            activeTaxi.currentLon,
+            activeTaxi.currentLat,
+            routeProgress.current,
           );
         }
       }
@@ -377,6 +658,12 @@ export function MapView({
     const map = mapRef.current;
     if (!map) {
       return;
+    }
+    const signature = routeSignature(route);
+    if (signature !== routeKeyRef.current) {
+      routeKeyRef.current = signature;
+      resetRouteProgressState(routeProgress.current);
+      resetRouteGradients(map);
     }
     setSourceData(map, "route", routeData(route));
   }, [route]);
