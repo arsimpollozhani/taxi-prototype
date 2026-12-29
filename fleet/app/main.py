@@ -3,6 +3,7 @@ import logging
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager, suppress
 from datetime import UTC, datetime
+from typing import Annotated
 
 import httpx
 from fastapi import FastAPI, HTTPException, Query, status
@@ -103,7 +104,7 @@ async def health() -> dict[str, str]:
 
 
 @app.get("/taxis", response_model=list[TaxiOut])
-async def list_taxis(city: City = Query(...)) -> list[TaxiOut]:
+async def list_taxis(city: Annotated[City, Query()]) -> list[TaxiOut]:
     effective_status = case(
         (
             and_(Taxi.status == "reserved", Taxi.reserved_until > func.now()),

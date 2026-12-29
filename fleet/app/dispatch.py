@@ -10,7 +10,7 @@ from sqlalchemy import and_, func, or_, select, update
 from .config import settings
 from .db import Session, Taxi
 from .geo import haversine_m
-from .osrm import RoutingError, route_geojson, table_durations
+from .osrm import route_geojson, table_durations
 from .schemas import DispatchRequest, DispatchResponse, RejectedAttempt
 
 logger = logging.getLogger(__name__)
@@ -192,5 +192,3 @@ async def dispatch(
     except TimeoutError:
         logger.warning("Dispatch for ride %s hit the internal deadline", req.ride_id)
         return DispatchResponse(status="NO_DRIVER", rejected_attempts=rejected)
-    except RoutingError:
-        raise
