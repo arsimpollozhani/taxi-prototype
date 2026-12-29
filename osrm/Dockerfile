@@ -1,4 +1,4 @@
-FROM osrm/osrm-backend:v5.27.1
+FROM osrm/osrm-backend:v5.25.0
 
 RUN apt-get update \
     && apt-get install -y --no-install-recommends ca-certificates curl \
