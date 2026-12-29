@@ -1,0 +1,159 @@
+import asyncio
+import logging
+from collections.abc import AsyncIterator
+from contextlib import asynccontextmanager, suppress
+from datetime import UTC, datetime
+
+import httpx
+from fastapi import FastAPI, HTTPException, Query, status
+from sqlalchemy import and_, case, func, select
+
+from .config import settings
+from .db import (
+    Session,
+    Taxi,
+    create_tables,
+    database_is_up,
+    engine,
+    seed_taxis,
+    upsert_positions,
+)
+from .dispatch import dispatch, release_taxi
+from .osrm import RoutingError
+from .schemas import (
+    City,
+    DispatchRequest,
+    DispatchResponse,
+    ReleaseRequest,
+    ReleaseResponse,
+    TaxiOut,
+)
+from .simulation import FleetSimulation
+
+logger = logging.getLogger(__name__)
+
+
+async def _simulation_loop(sim: FleetSimulation) -> None:
+    loop = asyncio.get_running_loop()
+    last_tick = loop.time()
+    next_tick = last_tick + 1.0
+    while True:
+        await asyncio.sleep(max(0.0, next_tick - loop.time()))
+        now = loop.time()
+        elapsed = now - last_tick
+        last_tick = now
+        try:
+            await upsert_positions(sim.advance(elapsed))
+        except Exception:
+            logger.exception("Position upsert failed; keeping in-memory simulation")
+        next_tick += 1.0
+        if next_tick < loop.time():
+            next_tick = loop.time() + 1.0
+
+
+@asynccontextmanager
+async def lifespan(app: FastAPI) -> AsyncIterator[None]:
+    await create_tables()
+    sim = FleetSimulation()
+    now = datetime.now(UTC)
+    await seed_taxis(
+        [
+            {
+                "id": taxi.id,
+                "city": taxi.city.value,
+                "lat": taxi.lat,
+                "lon": taxi.lon,
+                "status": "free",
+                "reserved_ride_id": None,
+                "reserved_until": None,
+                "updated_at": now,
+            }
+            for taxi in sim.taxis
+        ]
+    )
+    client = httpx.AsyncClient(
+        base_url=settings.osrm_url,
+        timeout=httpx.Timeout(2.0, connect=1.0),
+    )
+    app.state.osrm = client
+    simulation_task = asyncio.create_task(_simulation_loop(sim))
+    try:
+        yield
+    finally:
+        simulation_task.cancel()
+        with suppress(asyncio.CancelledError):
+            await simulation_task
+        await client.aclose()
+        await engine.dispose()
+
+
+app = FastAPI(title="Fleet prototype", lifespan=lifespan)
+
+
+@app.get("/health")
+async def health() -> dict[str, str]:
+    try:
+        await database_is_up()
+    except Exception as exc:
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail="database unavailable",
+        ) from exc
+    return {"status": "ok"}
+
+
+@app.get("/taxis", response_model=list[TaxiOut])
+async def list_taxis(city: City = Query(...)) -> list[TaxiOut]:
+    effective_status = case(
+        (
+            and_(Taxi.status == "reserved", Taxi.reserved_until > func.now()),
+            "reserved",
+        ),
+        else_="free",
+    )
+    async with Session() as session:
+        result = await session.execute(
+            select(
+                Taxi.id,
+                Taxi.city,
+                Taxi.lat,
+                Taxi.lon,
+                effective_status.label("status"),
+            )
+            .where(Taxi.city == city.value)
+            .order_by(Taxi.id)
+        )
+        rows = result.all()
+    return [
+        TaxiOut(id=row.id, city=row.city, lat=row.lat, lon=row.lon, status=row.status)
+        for row in rows
+    ]
+
+
+@app.post("/dispatch", response_model=DispatchResponse)
+async def dispatch_ride(payload: DispatchRequest) -> DispatchResponse:
+    try:
+        return await dispatch(payload, app.state.osrm)
+    except RoutingError as exc:
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail="Routing service unavailable",
+        ) from exc
+
+
+@app.post("/taxis/{taxi_id}/release", response_model=ReleaseResponse)
+async def release(
+    taxi_id: str, payload: ReleaseRequest | None = None
+) -> ReleaseResponse:
+    released, effective_status = await release_taxi(
+        taxi_id, payload.ride_id if payload else None
+    )
+    if effective_status == "not_found":
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND, detail="Taxi not found"
+        )
+    return ReleaseResponse(
+        taxi_id=taxi_id,
+        released=released,
+        status="free" if effective_status == "free" else "reserved",
+    )
