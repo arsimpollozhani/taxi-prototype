@@ -21,6 +21,7 @@ import {
   errorMessage,
   getPassengerId,
   getRides,
+  getRoutePreview,
   getTaxis,
   type City,
   type LngLat,
@@ -116,6 +117,19 @@ export function App() {
     retry: false,
   });
 
+  const previewRouteQuery = useQuery({
+    queryKey: ["route-preview", city, pickup, destination],
+    queryFn: () => {
+      if (!pickup || !destination) {
+        throw new Error("Pickup and destination are required");
+      }
+      return getRoutePreview(pickup, destination);
+    },
+    enabled: pickup !== null && destination !== null,
+    retry: false,
+    staleTime: Number.POSITIVE_INFINITY,
+  });
+
   const rideMutation = useMutation({
     mutationFn: (request: RideRequest) =>
       createRide(
@@ -163,6 +177,12 @@ export function App() {
     !activeRideArrived &&
     activeRide.route?.geometry.type === "LineString"
       ? activeRide.route
+      : null;
+  const previewRoute =
+    pickup &&
+    destination &&
+    previewRouteQuery.data?.geometry.type === "LineString"
+      ? previewRouteQuery.data
       : null;
   const displayPickup: LngLat | null =
     pickup ??
@@ -357,6 +377,7 @@ export function App() {
                 pickup={displayPickup}
                 destination={displayDestination}
                 route={visibleRoute}
+                previewRoute={previewRoute}
                 taxis={taxisQuery.data ?? NO_TAXIS}
                 onMapClick={handleMapClick}
               />

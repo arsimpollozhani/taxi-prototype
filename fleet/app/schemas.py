@@ -45,6 +45,15 @@ class DispatchResponse(BaseModel):
     route: dict[str, Any] | None = None
 
 
+class RoutePreviewRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    pickup_lat: float = Field(ge=-90, le=90, allow_inf_nan=False)
+    pickup_lon: float = Field(ge=-180, le=180, allow_inf_nan=False)
+    dropoff_lat: float = Field(ge=-90, le=90, allow_inf_nan=False)
+    dropoff_lon: float = Field(ge=-180, le=180, allow_inf_nan=False)
+
+
 class ReleaseRequest(BaseModel):
     model_config = ConfigDict(extra="forbid")
 

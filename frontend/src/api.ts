@@ -146,6 +146,22 @@ export function createRide(
   });
 }
 
+export function getRoutePreview(
+  pickup: LngLat,
+  destination: LngLat,
+): Promise<Feature<LineString>> {
+  return request<Feature<LineString>>("/api/fleet/route-preview", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({
+      pickup_lat: pickup[1],
+      pickup_lon: pickup[0],
+      dropoff_lat: destination[1],
+      dropoff_lon: destination[0],
+    }),
+  });
+}
+
 export function errorMessage(error: unknown): string {
   if (error instanceof Error) {
     return error.message;

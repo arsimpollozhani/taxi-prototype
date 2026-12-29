@@ -1,3 +1,4 @@
+import random
 from bisect import bisect_right
 from collections.abc import Sequence
 from dataclasses import dataclass
@@ -5,7 +6,7 @@ from dataclasses import dataclass
 import httpx
 
 from .geo import haversine_m
-from .osrm import route_coordinates, snap_point
+from .osrm import RoutingError, route_coordinates, snap_point
 from .schemas import City
 
 # Closed loops inside each city; these waypoints are snapped and routed by OSRM
@@ -109,6 +110,7 @@ class TaxiState:
 
 class FleetSimulation:
     def __init__(self, routes: dict[City, Route]) -> None:
+        self.city_routes = routes
         self.completed_assigned: list[str] = []
         self.taxis: list[TaxiState] = []
         for city, count in TAXI_COUNTS.items():
@@ -198,6 +200,36 @@ class FleetSimulation:
         completed = self.completed_assigned
         self.completed_assigned = []
         return completed
+
+    async def resume_idle_route(
+        self, taxi_id: str, client: httpx.AsyncClient
+    ) -> None:
+        """Give a finished taxi a new closed road loop from its destination."""
+        taxi = self._find_taxi(taxi_id)
+        if taxi is None:
+            return
+        city_route = self.city_routes[taxi.city]
+        start = (taxi.lat, taxi.lon)
+        first = random.choice(city_route.coordinates)
+        second = random.choice(city_route.coordinates)
+        try:
+            coordinates = await route_coordinates(
+                client,
+                [
+                    start,
+                    (first[1], first[0]),
+                    (second[1], second[0]),
+                    start,
+                ],
+            )
+            route = Route(coordinates)
+        except (RoutingError, ValueError):
+            taxi.progress = taxi.route.nearest_progress(taxi.lat, taxi.lon)
+            return
+        taxi.route = route
+        taxi.progress = 0.0
+        taxi.lat = float(route.coordinates[0][1])
+        taxi.lon = float(route.coordinates[0][0])
 
     def _advance_assigned(self, taxi: TaxiState, seconds: float) -> None:
         remaining = seconds

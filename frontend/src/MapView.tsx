@@ -37,6 +37,7 @@ interface MapViewProps {
   pickup: LngLat | null;
   destination: LngLat | null;
   route: RouteFeature | null;
+  previewRoute: Feature<LineString> | null;
   taxis: Taxi[];
   onMapClick: (point: LngLat) => void;
 }
@@ -134,6 +135,15 @@ function routeData(
     });
   }
   return { type: "FeatureCollection", features };
+}
+
+function previewRouteData(
+  route: Feature<LineString> | null,
+): FeatureCollection<LineString> {
+  if (!route) {
+    return { type: "FeatureCollection", features: [] };
+  }
+  return { type: "FeatureCollection", features: [route] };
 }
 
 function routeSignature(route: RouteFeature | null): string {
@@ -419,6 +429,7 @@ export function MapView({
   pickup,
   destination,
   route,
+  previewRoute,
   taxis,
   onMapClick,
 }: MapViewProps) {
@@ -426,8 +437,8 @@ export function MapView({
   const mapRef = useRef<MapLibreMap | null>(null);
   const clickRef = useRef(onMapClick);
   clickRef.current = onMapClick;
-  const latestData = useRef({ pickup, destination, route, taxis });
-  latestData.current = { pickup, destination, route, taxis };
+  const latestData = useRef({ pickup, destination, route, previewRoute, taxis });
+  latestData.current = { pickup, destination, route, previewRoute, taxis };
   const previousCity = useRef(city);
   const taxiAnimations = useRef(new Map<string, TaxiAnimation>());
   const routeKeyRef = useRef(routeSignature(route));
@@ -473,6 +484,29 @@ export function MapView({
           paint: { "line-color": layer.color, "line-width": layer.width },
         });
       }
+
+      map.addSource("route-preview", {
+        type: "geojson",
+        data: previewRouteData(data.previewRoute),
+      });
+      map.addLayer({
+        id: "route-preview-casing",
+        type: "line",
+        source: "route-preview",
+        layout: { "line-join": "round", "line-cap": "round" },
+        paint: { "line-color": "#ffffff", "line-width": 7 },
+      });
+      map.addLayer({
+        id: "route-preview-line",
+        type: "line",
+        source: "route-preview",
+        layout: { "line-join": "round", "line-cap": "round" },
+        paint: {
+          "line-color": "#1971c2",
+          "line-width": 4,
+          "line-dasharray": [2, 1],
+        },
+      });
 
       map.addSource("taxis", {
         type: "geojson",
@@ -671,6 +705,14 @@ export function MapView({
     }
     setSourceData(map, "route", routeData(route));
   }, [route]);
+
+  useEffect(() => {
+    const map = mapRef.current;
+    if (!map) {
+      return;
+    }
+    setSourceData(map, "route-preview", previewRouteData(previewRoute));
+  }, [previewRoute]);
 
   useEffect(() => {
     if (previousCity.current === city) {

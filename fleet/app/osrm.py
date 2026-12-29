@@ -154,6 +154,27 @@ async def _route_leg(
     )
 
 
+async def route_preview_geojson(
+    client: httpx.AsyncClient,
+    pickup: tuple[float, float],
+    dropoff: tuple[float, float],
+) -> dict[str, Any]:
+    """Return a GeoJSON Feature for the direct pickup -> dropoff route."""
+    snapped_pickup = await snap_point(client, pickup[0], pickup[1])
+    snapped_dropoff = await snap_point(client, dropoff[0], dropoff[1])
+    geometry, distance, duration = await _route_leg(
+        client, [snapped_pickup, snapped_dropoff]
+    )
+    return {
+        "type": "Feature",
+        "geometry": geometry,
+        "properties": {
+            "distance_meters": distance,
+            "duration_seconds": duration,
+        },
+    }
+
+
 async def route_geojson(
     client: httpx.AsyncClient,
     taxi_id: str,

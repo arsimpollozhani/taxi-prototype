@@ -3,7 +3,7 @@ import logging
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager, suppress
 from datetime import UTC, datetime
-from typing import Annotated
+from typing import Annotated, Any
 
 import httpx
 from fastapi import FastAPI, HTTPException, Query, status
@@ -20,13 +20,14 @@ from .db import (
     upsert_positions,
 )
 from .dispatch import dispatch, release_taxi
-from .osrm import RoutingError
+from .osrm import RoutingError, route_preview_geojson
 from .schemas import (
     City,
     DispatchRequest,
     DispatchResponse,
     ReleaseRequest,
     ReleaseResponse,
+    RoutePreviewRequest,
     TaxiOut,
 )
 from .simulation import FleetSimulation
@@ -34,7 +35,9 @@ from .simulation import FleetSimulation
 logger = logging.getLogger(__name__)
 
 
-async def _simulation_loop(sim: FleetSimulation) -> None:
+async def _simulation_loop(
+    sim: FleetSimulation, osrm_client: httpx.AsyncClient
+) -> None:
     loop = asyncio.get_running_loop()
     last_tick = loop.time()
     next_tick = last_tick + 1.0
@@ -50,6 +53,10 @@ async def _simulation_loop(sim: FleetSimulation) -> None:
                     await release_taxi(taxi_id)
                 except Exception:
                     logger.exception("Failed to release taxi %s after trip", taxi_id)
+                try:
+                    await sim.resume_idle_route(taxi_id, osrm_client)
+                except Exception:
+                    logger.exception("Failed to route idle taxi %s after trip", taxi_id)
         except Exception:
             logger.exception("Position upsert failed; keeping in-memory simulation")
         next_tick += 1.0
@@ -92,7 +99,7 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
             for taxi in sim.taxis
         ]
     )
-    simulation_task = asyncio.create_task(_simulation_loop(sim))
+    simulation_task = asyncio.create_task(_simulation_loop(sim, client))
     try:
         yield
     finally:
@@ -144,6 +151,21 @@ async def list_taxis(city: Annotated[City, Query()]) -> list[TaxiOut]:
         TaxiOut(id=row.id, city=row.city, lat=row.lat, lon=row.lon, status=row.status)
         for row in rows
     ]
+
+
+@app.post("/route-preview")
+async def route_preview(payload: RoutePreviewRequest) -> dict[str, Any]:
+    try:
+        return await route_preview_geojson(
+            app.state.osrm,
+            (payload.pickup_lat, payload.pickup_lon),
+            (payload.dropoff_lat, payload.dropoff_lon),
+        )
+    except RoutingError as exc:
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail="Routing service unavailable",
+        ) from exc
 
 
 @app.post("/dispatch", response_model=DispatchResponse)
