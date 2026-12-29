@@ -1,5 +1,6 @@
 import {
   Map as MapLibreMap,
+  Marker,
   setWorkerUrl,
   type GeoJSONSource,
   type MapMouseEvent,
@@ -76,26 +77,20 @@ function animatedTaxiData(
   return { type: "FeatureCollection", features };
 }
 
-function tripPointData(
-  pickup: LngLat | null,
-  destination: LngLat | null,
-): FeatureCollection<Point> {
-  const features: Feature<Point>[] = [];
-  if (pickup) {
-    features.push({
-      type: "Feature",
-      geometry: { type: "Point", coordinates: pickup },
-      properties: { kind: "pickup" },
-    });
-  }
-  if (destination) {
-    features.push({
-      type: "Feature",
-      geometry: { type: "Point", coordinates: destination },
-      properties: { kind: "destination" },
-    });
-  }
-  return { type: "FeatureCollection", features };
+function createTripMarkerElement(
+  kind: "pickup" | "destination",
+  label: string,
+): HTMLDivElement {
+  const element = document.createElement("div");
+  element.className = `trip-marker trip-marker--${kind}`;
+  const labelElement = document.createElement("span");
+  labelElement.className = "trip-marker__label";
+  labelElement.textContent = label;
+  const pin = document.createElement("span");
+  pin.className = "trip-marker__pin";
+  pin.textContent = kind === "pickup" ? "A" : "B";
+  element.append(labelElement, pin);
+  return element;
 }
 
 function setSourceData(map: MapLibreMap, id: string, data: GeoJSON): void {
@@ -161,28 +156,6 @@ export function MapView({
         source: "route",
         layout: { "line-join": "round", "line-cap": "round" },
         paint: { "line-color": "#1971c2", "line-width": 5 },
-      });
-
-      map.addSource("trip-points", {
-        type: "geojson",
-        data: tripPointData(data.pickup, data.destination),
-      });
-      map.addLayer({
-        id: "trip-points",
-        type: "circle",
-        source: "trip-points",
-        paint: {
-          "circle-radius": 8,
-          "circle-color": [
-            "match",
-            ["get", "kind"],
-            "pickup",
-            "#2f9e44",
-            "#e03131",
-          ],
-          "circle-stroke-width": 2,
-          "circle-stroke-color": "#ffffff",
-        },
       });
 
       map.addSource("taxis", {
@@ -326,11 +299,32 @@ export function MapView({
     if (!map) {
       return;
     }
-    setSourceData(
-      map,
-      "trip-points",
-      tripPointData(pickup, destination),
-    );
+    const markers: Marker[] = [];
+    if (pickup) {
+      markers.push(
+        new Marker({
+          element: createTripMarkerElement("pickup", "Pickup"),
+          anchor: "bottom",
+        })
+          .setLngLat(pickup)
+          .addTo(map),
+      );
+    }
+    if (destination) {
+      markers.push(
+        new Marker({
+          element: createTripMarkerElement("destination", "Destination"),
+          anchor: "bottom",
+        })
+          .setLngLat(destination)
+          .addTo(map),
+      );
+    }
+    return () => {
+      for (const marker of markers) {
+        marker.remove();
+      }
+    };
   }, [pickup, destination]);
 
   useEffect(() => {

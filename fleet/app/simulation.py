@@ -36,6 +36,7 @@ CITY_ROUTES: dict[City, list[tuple[float, float]]] = {
 }
 
 TAXI_COUNTS: dict[City, int] = {City.SKOPJE: 15, City.OHRID: 10}
+ASSIGNED_SPEED_MPS = 15.0
 
 
 class Route:
@@ -76,6 +77,17 @@ class Route:
             start_lon + (end_lon - start_lon) * ratio,
         )
 
+    def nearest_progress(self, lat: float, lon: float) -> float:
+        """Return the progress along the route closest to the given point."""
+        best_index = 0
+        best_distance = float("inf")
+        for index, (coord_lon, coord_lat) in enumerate(self.coordinates):
+            distance = haversine_m(lat, lon, coord_lat, coord_lon)
+            if distance < best_distance:
+                best_distance = distance
+                best_index = index
+        return self.cumulative[best_index]
+
 
 @dataclass
 class TaxiState:
@@ -86,10 +98,13 @@ class TaxiState:
     speed_mps: float
     lat: float
     lon: float
+    assigned_route: Route | None = None
+    assigned_progress: float = 0.0
 
 
 class FleetSimulation:
     def __init__(self, routes: dict[City, Route]) -> None:
+        self.completed_assigned: list[str] = []
         self.taxis: list[TaxiState] = []
         for city, count in TAXI_COUNTS.items():
             route = routes[city]
@@ -121,12 +136,52 @@ class FleetSimulation:
             routes[city] = Route(coordinates)
         return cls(routes)
 
+    def _find_taxi(self, taxi_id: str) -> TaxiState | None:
+        return next((taxi for taxi in self.taxis if taxi.id == taxi_id), None)
+
+    def assign_ride(
+        self, taxi_id: str, coordinates: Sequence[Sequence[float]]
+    ) -> None:
+        taxi = self._find_taxi(taxi_id)
+        if taxi is None:
+            return
+        assigned_route = Route(coordinates)
+        taxi.assigned_route = assigned_route
+        taxi.assigned_progress = 0.0
+        taxi.lat, taxi.lon = assigned_route.point_at(0.0)
+
+    def clear_assigned_ride(self, taxi_id: str) -> None:
+        taxi = self._find_taxi(taxi_id)
+        if taxi is None:
+            return
+        taxi.assigned_route = None
+        taxi.assigned_progress = 0.0
+        taxi.progress = taxi.route.nearest_progress(taxi.lat, taxi.lon)
+
+    def take_completed(self) -> list[str]:
+        completed = self.completed_assigned
+        self.completed_assigned = []
+        return completed
+
     def advance(self, seconds: float) -> list[tuple[str, str, float, float]]:
         states: list[tuple[str, str, float, float]] = []
         for taxi in self.taxis:
-            taxi.progress = (
-                taxi.progress + taxi.speed_mps * seconds
-            ) % taxi.route.length
-            taxi.lat, taxi.lon = taxi.route.point_at(taxi.progress)
+            if taxi.assigned_route is not None:
+                route = taxi.assigned_route
+                taxi.assigned_progress += ASSIGNED_SPEED_MPS * seconds
+                if taxi.assigned_progress >= route.length:
+                    end_lon, end_lat = route.coordinates[-1]
+                    taxi.lat, taxi.lon = end_lat, end_lon
+                    taxi.assigned_route = None
+                    taxi.assigned_progress = 0.0
+                    taxi.progress = taxi.route.nearest_progress(taxi.lat, taxi.lon)
+                    self.completed_assigned.append(taxi.id)
+                else:
+                    taxi.lat, taxi.lon = route.point_at(taxi.assigned_progress)
+            else:
+                taxi.progress = (
+                    taxi.progress + taxi.speed_mps * seconds
+                ) % taxi.route.length
+                taxi.lat, taxi.lon = taxi.route.point_at(taxi.progress)
             states.append((taxi.id, taxi.city.value, taxi.lat, taxi.lon))
         return states

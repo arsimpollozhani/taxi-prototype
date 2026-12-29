@@ -45,6 +45,11 @@ async def _simulation_loop(sim: FleetSimulation) -> None:
         last_tick = now
         try:
             await upsert_positions(sim.advance(elapsed))
+            for taxi_id in sim.take_completed():
+                try:
+                    await release_taxi(taxi_id)
+                except Exception:
+                    logger.exception("Failed to release taxi %s after trip", taxi_id)
         except Exception:
             logger.exception("Position upsert failed; keeping in-memory simulation")
         next_tick += 1.0
@@ -70,6 +75,7 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
     )
     app.state.osrm = client
     sim = await _create_simulation(client)
+    app.state.sim = sim
     now = datetime.now(UTC)
     await seed_taxis(
         [
@@ -143,7 +149,14 @@ async def list_taxis(city: Annotated[City, Query()]) -> list[TaxiOut]:
 @app.post("/dispatch", response_model=DispatchResponse)
 async def dispatch_ride(payload: DispatchRequest) -> DispatchResponse:
     try:
-        return await dispatch(payload, app.state.osrm)
+        response = await dispatch(payload, app.state.osrm)
+        if response.status == "ASSIGNED" and response.taxi_id and response.route:
+            geometry = response.route.get("geometry")
+            if isinstance(geometry, dict):
+                coordinates = geometry.get("coordinates")
+                if isinstance(coordinates, list):
+                    app.state.sim.assign_ride(response.taxi_id, coordinates)
+        return response
     except RoutingError as exc:
         raise HTTPException(
             status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
@@ -162,6 +175,8 @@ async def release(
         raise HTTPException(
             status_code=status.HTTP_404_NOT_FOUND, detail="Taxi not found"
         )
+    if effective_status == "free":
+        app.state.sim.clear_assigned_ride(taxi_id)
     return ReleaseResponse(
         taxi_id=taxi_id,
         released=released,
