@@ -46,6 +46,36 @@ function taxiData(taxis: Taxi[]): FeatureCollection<Point> {
   };
 }
 
+interface TaxiAnimation {
+  id: string;
+  startLon: number;
+  startLat: number;
+  currentLon: number;
+  currentLat: number;
+  targetLon: number;
+  targetLat: number;
+  status: Taxi["status"];
+  startTime: number;
+  duration: number;
+}
+
+function animatedTaxiData(
+  animations: Map<string, TaxiAnimation>,
+): FeatureCollection<Point> {
+  const features: Feature<Point>[] = [];
+  for (const animation of animations.values()) {
+    features.push({
+      type: "Feature",
+      geometry: {
+        type: "Point",
+        coordinates: [animation.currentLon, animation.currentLat],
+      },
+      properties: { status: animation.status },
+    });
+  }
+  return { type: "FeatureCollection", features };
+}
+
 function tripPointData(
   pickup: LngLat | null,
   destination: LngLat | null,
@@ -90,6 +120,7 @@ export function MapView({
   const latestData = useRef({ pickup, destination, route, taxis });
   latestData.current = { pickup, destination, route, taxis };
   const previousCity = useRef(city);
+  const taxiAnimations = useRef(new Map<string, TaxiAnimation>());
 
   useEffect(() => {
     const container = containerRef.current;
@@ -207,11 +238,87 @@ export function MapView({
   }, []);
 
   useEffect(() => {
+    let frame = 0;
+    const tick = (now: number) => {
+      const map = mapRef.current;
+      if (map && taxiAnimations.current.size > 0) {
+        let changed = false;
+        for (const animation of taxiAnimations.current.values()) {
+          const ratio = Math.min(
+            1,
+            Math.max(0, (now - animation.startTime) / animation.duration),
+          );
+          const nextLon =
+            animation.startLon +
+            (animation.targetLon - animation.startLon) * ratio;
+          const nextLat =
+            animation.startLat +
+            (animation.targetLat - animation.startLat) * ratio;
+          if (
+            nextLon !== animation.currentLon ||
+            nextLat !== animation.currentLat
+          ) {
+            changed = true;
+            animation.currentLon = nextLon;
+            animation.currentLat = nextLat;
+          }
+        }
+        if (changed) {
+          setSourceData(
+            map,
+            "taxis",
+            animatedTaxiData(taxiAnimations.current),
+          );
+        }
+      }
+      frame = window.requestAnimationFrame(tick);
+    };
+    frame = window.requestAnimationFrame(tick);
+    return () => window.cancelAnimationFrame(frame);
+  }, []);
+
+  useEffect(() => {
     const map = mapRef.current;
     if (!map) {
       return;
     }
-    setSourceData(map, "taxis", taxiData(taxis));
+    const now = performance.now();
+    const animations = taxiAnimations.current;
+    const activeIds = new Set(taxis.map((taxi) => taxi.id));
+    for (const id of animations.keys()) {
+      if (!activeIds.has(id)) {
+        animations.delete(id);
+      }
+    }
+    for (const taxi of taxis) {
+      const existing = animations.get(taxi.id);
+      if (existing) {
+        animations.set(taxi.id, {
+          ...existing,
+          startLon: existing.currentLon,
+          startLat: existing.currentLat,
+          targetLon: taxi.lon,
+          targetLat: taxi.lat,
+          status: taxi.status,
+          startTime: now,
+          duration: 1000,
+        });
+      } else {
+        animations.set(taxi.id, {
+          id: taxi.id,
+          startLon: taxi.lon,
+          startLat: taxi.lat,
+          currentLon: taxi.lon,
+          currentLat: taxi.lat,
+          targetLon: taxi.lon,
+          targetLat: taxi.lat,
+          status: taxi.status,
+          startTime: now,
+          duration: 1000,
+        });
+      }
+    }
+    setSourceData(map, "taxis", animatedTaxiData(animations));
   }, [taxis]);
 
   useEffect(() => {

@@ -52,10 +52,24 @@ async def _simulation_loop(sim: FleetSimulation) -> None:
             next_tick = loop.time() + 1.0
 
 
+async def _create_simulation(client: httpx.AsyncClient) -> FleetSimulation:
+    while True:
+        try:
+            return await FleetSimulation.create(client)
+        except RoutingError:
+            logger.warning("OSRM not ready for fleet routes; retrying in 2s")
+            await asyncio.sleep(2.0)
+
+
 @asynccontextmanager
 async def lifespan(app: FastAPI) -> AsyncIterator[None]:
     await create_tables()
-    sim = FleetSimulation()
+    client = httpx.AsyncClient(
+        base_url=settings.osrm_url,
+        timeout=httpx.Timeout(5.0, connect=2.0),
+    )
+    app.state.osrm = client
+    sim = await _create_simulation(client)
     now = datetime.now(UTC)
     await seed_taxis(
         [
@@ -72,11 +86,6 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
             for taxi in sim.taxis
         ]
     )
-    client = httpx.AsyncClient(
-        base_url=settings.osrm_url,
-        timeout=httpx.Timeout(2.0, connect=1.0),
-    )
-    app.state.osrm = client
     simulation_task = asyncio.create_task(_simulation_loop(sim))
     try:
         yield

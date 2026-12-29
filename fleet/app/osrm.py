@@ -12,6 +12,82 @@ def _coordinate_path(points: list[tuple[float, float]]) -> str:
     return ";".join(f"{lon:.6f},{lat:.6f}" for lat, lon in points)
 
 
+async def snap_point(
+    client: httpx.AsyncClient, lat: float, lon: float
+) -> tuple[float, float]:
+    """Snap a lat/lon point to the nearest road. Returns (lat, lon)."""
+    try:
+        response = await client.get(
+            f"/nearest/v1/driving/{lon:.6f},{lat:.6f}",
+            params={"number": "1"},
+        )
+        response.raise_for_status()
+        payload = response.json()
+    except (httpx.HTTPError, ValueError) as exc:
+        raise RoutingError("OSRM /nearest request failed") from exc
+
+    waypoints = payload.get("waypoints")
+    if (
+        payload.get("code") != "Ok"
+        or not isinstance(waypoints, list)
+        or not waypoints
+    ):
+        raise RoutingError(f"OSRM /nearest returned {payload.get('code')}")
+    location = waypoints[0].get("location")
+    if (
+        not isinstance(location, list)
+        or len(location) < 2
+        or not all(isinstance(value, (int, float)) for value in location[:2])
+    ):
+        raise RoutingError("OSRM /nearest returned no location")
+    return float(location[1]), float(location[0])
+
+
+async def route_coordinates(
+    client: httpx.AsyncClient,
+    points: list[tuple[float, float]],
+) -> list[tuple[float, float]]:
+    """Fetch a full route through lat/lon points.
+
+    Returns the OSRM GeoJSON LineString coordinates as [lon, lat] tuples.
+    """
+    path = _coordinate_path(points)
+    try:
+        response = await client.get(
+            f"/route/v1/driving/{path}",
+            params={
+                "overview": "full",
+                "geometries": "geojson",
+                "steps": "false",
+                "alternatives": "false",
+            },
+        )
+        response.raise_for_status()
+        payload = response.json()
+    except (httpx.HTTPError, ValueError) as exc:
+        raise RoutingError("OSRM /route request failed") from exc
+
+    routes = payload.get("routes")
+    if payload.get("code") != "Ok" or not isinstance(routes, list) or not routes:
+        raise RoutingError(f"OSRM /route returned {payload.get('code')}")
+    geometry = routes[0].get("geometry")
+    if not isinstance(geometry, dict) or geometry.get("type") != "LineString":
+        raise RoutingError("OSRM /route returned no LineString geometry")
+    coordinates = geometry.get("coordinates")
+    if not isinstance(coordinates, list) or len(coordinates) < 2:
+        raise RoutingError("OSRM /route returned an empty LineString")
+    result: list[tuple[float, float]] = []
+    for coordinate in coordinates:
+        if (
+            not isinstance(coordinate, list)
+            or len(coordinate) < 2
+            or not all(isinstance(value, (int, float)) for value in coordinate[:2])
+        ):
+            raise RoutingError("OSRM /route returned invalid coordinates")
+        result.append((float(coordinate[0]), float(coordinate[1])))
+    return result
+
+
 async def table_durations(
     client: httpx.AsyncClient,
     pickup: tuple[float, float],

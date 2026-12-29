@@ -10,7 +10,7 @@ from sqlalchemy import and_, func, or_, select, update
 from .config import settings
 from .db import Session, Taxi
 from .geo import haversine_m
-from .osrm import route_geojson, table_durations
+from .osrm import route_geojson, snap_point, table_durations
 from .schemas import DispatchRequest, DispatchResponse, RejectedAttempt
 
 logger = logging.getLogger(__name__)
@@ -120,8 +120,8 @@ async def _run_dispatch(
     rejected: list[RejectedAttempt],
 ) -> DispatchResponse:
     deadline = asyncio.get_running_loop().time() + settings.dispatch_deadline_seconds
-    pickup = (req.pickup_lat, req.pickup_lon)
-    dropoff = (req.dropoff_lat, req.dropoff_lon)
+    pickup = await snap_point(client, req.pickup_lat, req.pickup_lon)
+    dropoff = await snap_point(client, req.dropoff_lat, req.dropoff_lon)
 
     shortlist = await _available_shortlist(req)
     if not shortlist:
